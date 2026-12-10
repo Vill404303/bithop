@@ -1,0 +1,7 @@
+data/
+/bithop
+*.exe
+*.exe~
+*~
+*.tmp
+.env

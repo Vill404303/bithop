@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-motion="on">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BitHop: Distributed URL Shortener and Rate Limit Workbench</title>
+  <meta name="description" content="Go URL shortener with Snowflake Base62 IDs, sharded L1 LRU cache, singleflight stampede protection, live rate limit lab, and SSE telemetry.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <a class="brand" href="#shortener" aria-label="BitHop home">
+        <svg class="brand-mark" width="28" height="28" viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="1" y="1" width="12" height="12" fill="currentColor"/>
+          <rect x="2" y="2" width="10" height="10" fill="var(--surface)"/>
+          <rect x="3" y="4" width="3" height="2" fill="var(--accent)"/>
+          <rect x="6" y="6" width="2" height="2" fill="var(--ink)"/>
+          <rect x="8" y="8" width="3" height="2" fill="var(--teal)"/>
+          <rect x="8" y="4" width="2" height="2" fill="var(--amber-fill)"/>
+        </svg>
+        <span class="brand-text">BITHOP</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary sections">
+        <a href="#shortener">Shortener</a>
+        <a href="#links">Links</a>
+        <a href="#ratelimit-lab">Rate Limit Lab</a>
+        <a href="#telemetry">Live Stream</a>
+        <a href="#architecture">Architecture</a>
+      </nav>
+
+      <div class="topbar-controls">
+        <span class="sse-pill" id="sseStatus" role="status" aria-live="polite">
+          <span class="sse-led" id="sseLed" aria-hidden="true"></span>
+          <span id="sseLabel">SSE: CONNECTING</span>
+        </span>
+        <button type="button" class="px-btn px-btn-sm" id="motionToggle" aria-pressed="true" title="Pause or resume idle pixel animations">
+          FX: ON
+        </button>
+        <button type="button" class="px-btn px-btn-sm" id="themeToggle" aria-pressed="false" title="Switch between Sunlit Day and CRT Night theme">
+          CRT MODE
+        </button>
+        <button type="button" class="px-btn px-btn-sm mobile-menu-btn" id="mobileMenuBtn" aria-expanded="false" aria-controls="mobileNavDrawer">
+          MENU
+        </button>
+      </div>
+    </div>
+
+    <nav id="mobileNavDrawer" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <a href="#shortener">Shortener</a>
+      <a href="#links">Links</a>
+      <a href="#ratelimit-lab">Rate Limit Lab</a>
+      <a href="#telemetry">Live Stream</a>
+      <a href="#architecture">Architecture</a>
+    </nav>
+  </header>
+
+  <main id="main-content" class="shell">
+    <section id="shortener" class="hero-grid" aria-labelledby="hero-heading">
+      <div class="hero-left px-panel">
+        <h1 id="hero-heading" class="hero-title">Shorten URLs and watch every hop live.</h1>
+        <p class="hero-lead">
+          Built in Go with 64-bit Snowflake Base62 IDs, 16-shard LRU caching, singleflight miss coalescing, and an async click worker pool. Create a link below or stress the rate limiter in real time.
+        </p>
+
+        <form id="shortenForm" class="shorten-form" novalidate>
+          <div class="field-group">
+            <label for="destInput">Destination URL</label>
+            <input
+              id="destInput"
+              name="destination"
+              type="url"
+              required
+              autocomplete="off"
+              placeholder="https://go.dev/doc/"
+              aria-describedby="destHelp"
+            >
+            <span id="destHelp" class="field-hint">Accepts http:// or https:// URLs up to 2048 characters.</span>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="aliasInput">Custom alias (optional)</label>
+              <input
+                id="aliasInput"
+                name="alias"
+                type="text"
+                maxlength="32"
+                autocomplete="off"
+                placeholder="my-demo-link"
+              >
+            </div>
+
+            <div class="field-group">
+              <label for="ttlSelect">Expiration TTL</label>
+              <select id="ttlSelect" name="ttl_seconds">
+                <option value="0">No expiration</option>
+                <option value="300">5 minutes</option>
+                <option value="3600">1 hour</option>
+                <option value="86400">24 hours</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="px-btn px-btn-accent" id="shortenBtn">Shorten URL</button>
+            <button type="button" class="px-btn" id="fillDemoBtn">Fill example URL</button>
+          </div>
+
+          <div id="formFeedback" class="feedback-box" role="alert" hidden></div>
+        </form>
+
+        <div id="latestResult" class="result-bay" hidden aria-live="polite">
+          <div class="result-head">
+            <span class="result-kicker">NEW SHORT LINK READY</span>
+            <span class="mono-meta" id="resultIdMeta"></span>
+          </div>
+          <div class="result-url-row">
+            <a id="resultShortLink" class="result-short-url" href="#" target="_blank" rel="noopener noreferrer"></a>
+            <div class="result-actions">
+              <button type="button" class="px-btn px-btn-sm" id="copyLatestBtn">Copy</button>
+              <button type="button" class="px-btn px-btn-sm" id="pingLatestBtn">Ping +1</button>
+            </div>
+          </div>
+          <p class="result-dest" id="resultDest"></p>
+        </div>
+      </div>
+
+      <aside class="hero-right px-panel px-panel-inset" aria-label="Live pixel server workbench">
+        <div class="stage-header">
+          <span class="pixel-label">NODE #<span id="statNodeId">1</span> / <span id="statWorkspaceTag">WS-PRIVATE</span></span>
+          <span class="mono-meta" id="statGoVersion">go runtime</span>
+        </div>
+
+        <div class="pixel-stage" id="pixelStage">
+          <!-- Hand-crafted pixel art scene: client monitor -> hopping packet -> blinking server rack + steaming coffee mug -->
+          <svg class="workbench-svg" viewBox="0 0 260 112" width="260" height="112" shape-rendering="crispEdges" role="img" aria-label="Retro pixel server desk showing a terminal, animated data packet hopping to a server rack, and a steaming coffee mug">
+            <!-- Desk shelf baseline -->
+            <rect x="0" y="96" width="260" height="4" fill="var(--ink)"/>
+            <rect x="0" y="100" width="260" height="12" fill="var(--desk-wood)"/>
+            <rect x="12" y="103" width="38" height="2" fill="var(--desk-grain)"/>
+            <rect x="148" y="106" width="52" height="2" fill="var(--desk-grain)"/>
+
+            <!-- Left pixel client CRT monitor -->
+            <g class="px-client">
+              <rect x="14" y="42" width="44" height="36" fill="var(--ink)"/>
+              <rect x="16" y="44" width="40" height="32" fill="var(--chassis)"/>
+              <rect x="20" y="48" width="32" height="22" fill="var(--crt-screen)"/>
+              <!-- Animated blinking cursor & scan line inside mini CRT -->
+              <rect x="23" y="52" width="12" height="2" fill="var(--crt-glow)"/>
+              <rect x="23" y="56" width="18" height="2" fill="var(--crt-glow)"/>
+              <rect class="anim-cursor" x="23" y="61" width="5" height="5" fill="var(--amber-fill)"/>
+              <!-- Monitor stand -->
+              <rect x="28" y="78" width="16" height="6" fill="var(--ink)"/>
+              <rect x="22" y="84" width="28" height="4" fill="var(--ink)"/>
+              <!-- Keyboard -->
+              <rect x="16" y="90" width="40" height="6" fill="var(--ink)"/>
+              <rect x="18" y="92" width="36" height="2" fill="var(--chassis)"/>
+            </g>
+
+            <!-- Relay cable track between client and server -->
+            <g class="px-track">
+              <rect x="60" y="74" width="66" height="2" fill="var(--ink-muted)"/>
+              <rect x="74" y="70" width="4" height="4" fill="var(--ink-muted)"/>
+              <rect x="92" y="70" width="4" height="4" fill="var(--ink-muted)"/>
+              <rect x="110" y="70" width="4" height="4" fill="var(--ink-muted)"/>
+              <!-- Animated hopping 8-bit packet envelope -->
+              <g class="anim-packet" id="animPacket">
+                <rect x="62" y="58" width="12" height="9" fill="var(--ink)"/>
+                <rect x="64" y="60" width="8" height="5" fill="var(--amber-fill)"/>
+                <rect x="66" y="61" width="4" height="2" fill="var(--surface)"/>
+              </g>
+            </g>
+
+            <!-- Center-right 3U Pixel Server Rack -->
+            <g class="px-server" id="pxServer">
+              <rect x="128" y="20" width="56" height="76" fill="var(--ink)"/>
+              <rect x="132" y="24" width="48" height="68" fill="var(--rack-body)"/>
+              <!-- Blade 1: L1 Cache -->
+              <rect x="135" y="28" width="42" height="16" fill="var(--rack-slot)"/>
+              <rect x="138" y="32" width="18" height="2" fill="var(--ink-muted)"/>
+              <rect x="138" y="36" width="14" height="2" fill="var(--ink-muted)"/>
+              <rect class="anim-led-1" x="162" y="33" width="4" height="4" fill="var(--teal-bright)"/>
+              <rect class="anim-led-2" x="169" y="33" width="4" height="4" fill="var(--amber-fill)"/>
+              <!-- Blade 2: Singleflight & Limiter -->
+              <rect x="135" y="48" width="42" height="16" fill="var(--rack-slot)"/>
+              <rect x="138" y="52" width="18" height="2" fill="var(--ink-muted)"/>
+              <rect x="138" y="56" width="12" height="2" fill="var(--ink-muted)"/>
+              <rect class="anim-led-2" x="162" y="53" width="4" height="4" fill="var(--teal-bright)"/>
+              <rect class="anim-led-3" id="serverAlertLed" x="169" y="53" width="4" height="4" fill="var(--accent)"/>
+              <!-- Blade 3: Async Worker Pool -->
+              <rect x="135" y="68" width="42" height="18" fill="var(--rack-slot)"/>
+              <rect x="138" y="72" width="6" height="10" fill="var(--ink)"/>
+              <rect x="146" y="72" width="6" height="10" fill="var(--ink)"/>
+              <rect x="154" y="72" width="6" height="10" fill="var(--ink)"/>
+              <rect class="anim-led-1" x="166" y="75" width="6" height="4" fill="var(--teal-bright)"/>
+              <!-- Rack antenna -->
+              <rect x="154" y="10" width="4" height="10" fill="var(--ink)"/>
+              <rect class="anim-beacon" x="152" y="6" width="8" height="4" fill="var(--accent)"/>
+            </g>
+
+            <!-- Far-right steaming pixel coffee mug -->
+            <g class="px-mug">
+              <!-- Stepped steam wisps -->
+              <g class="anim-steam">
+                <rect x="206" y="50" width="3" height="6" fill="var(--ink-muted)"/>
+                <rect x="215" y="46" width="3" height="8" fill="var(--ink-muted)"/>
+                <rect x="209" y="42" width="3" height="5" fill="var(--ink-muted)"/>
+              </g>
+              <!-- Mug body -->
+              <rect x="200" y="68" width="24" height="28" fill="var(--ink)"/>
+              <rect x="203" y="71" width="18" height="22" fill="var(--surface)"/>
+              <rect x="203" y="71" width="18" height="4" fill="var(--amber-fill)"/>
+              <rect x="207" y="79" width="10" height="4" fill="var(--accent)"/>
+              <!-- Mug handle -->
+              <rect x="224" y="74" width="6" height="14" fill="var(--ink)"/>
+              <rect x="224" y="77" width="3" height="8" fill="var(--surface-inset)"/>
+            </g>
+
+            <!-- Small pixel plant on shelf left corner -->
+            <g class="px-mini-sprout anim-sway">
+              <rect x="236" y="84" width="14" height="12" fill="var(--ink)"/>
+              <rect x="238" y="86" width="10" height="8" fill="var(--accent)"/>
+              <rect x="241" y="74" width="4" height="10" fill="var(--teal)"/>
+              <rect x="237" y="76" width="4" height="4" fill="var(--teal)"/>
+              <rect x="245" y="72" width="4" height="6" fill="var(--teal)"/>
+            </g>
+          </svg>
+        </div>
+
+        <dl class="live-readouts">
+          <div class="readout-cell">
+            <dt>Active Links</dt>
+            <dd id="statLinks">0</dd>
+          </div>
+          <div class="readout-cell">
+            <dt>Redirects Served</dt>
+            <dd id="statRedirects">0</dd>
+          </div>
+          <div class="readout-cell">
+            <dt>L1 Cache Hit Rate</dt>
+            <dd id="statHitRate">--</dd>
+          </div>
+          <div class="readout-cell">
+            <dt>Redirect p99</dt>
+            <dd id="statP99">--</dd>
+          </div>
+        </dl>
+      </aside>
+    </section>
+
+    <section id="links" class="section-block" aria-labelledby="links-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="links-heading">Stored Links</h2>
+          <p class="section-sub" id="linksSubtext">Private to this browser session. Shared short URLs remain public for anyone to follow.</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" class="px-btn px-btn-sm" id="seedLinksBtn">Seed 3 sample links</button>
+          <button type="button" class="px-btn px-btn-sm" id="refreshLinksBtn">Refresh</button>
+        </div>
+      </div>
+
+      <div class="px-panel table-shell">
+        <div id="linksLoading" class="state-box" hidden>
+          <span class="pixel-spinner" aria-hidden="true"></span>
+          <span>Loading stored links from Go backend...</span>
+        </div>
+
+        <div id="linksError" class="state-box state-error" role="alert" hidden>
+          <p id="linksErrorText">Could not reach /api/v1/links.</p>
+          <button type="button" class="px-btn px-btn-sm" id="retryLinksBtn">Retry</button>
+        </div>
+
+        <div id="linksEmpty" class="state-box" hidden>
+          <p>No links stored yet. Shorten a URL above or click "Seed 3 sample links" to inspect redirects and cache hits.</p>
+        </div>
+
+        <div class="table-scroll" id="linksTableWrap" hidden>
+          <table class="px-table">
+            <thead>
+              <tr>
+                <th scope="col">Short Link</th>
+                <th scope="col">Destination</th>
+                <th scope="col">Clicks</th>
+                <th scope="col">L1 Cache</th>
+                <th scope="col">Expiry</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="linksTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="ratelimit-lab" class="section-block" aria-labelledby="lab-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="lab-heading">Rate Limiter Burst Lab</h2>
+          <p class="section-sub">Switch algorithms live and launch concurrent Go goroutines to observe real HTTP 200 vs 429 decisions.</p>
+        </div>
+      </div>
+
+      <div class="lab-grid">
+        <div class="px-panel lab-controls">
+          <div class="field-group">
+            <label for="algoSelect">Algorithm</label>
+            <select id="algoSelect">
+              <option value="token_bucket">Token Bucket (burst-friendly refill)</option>
+              <option value="sliding_window">Sliding Window Counter (weighted boundary)</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="capInput">Bucket capacity (<span id="capValue">20</span>)</label>
+              <input id="capInput" type="range" min="3" max="40" value="20">
+            </div>
+
+            <div class="field-group">
+              <label for="rpsInput">Refill rate (<span id="rpsValue">5</span> req/s)</label>
+              <input id="rpsInput" type="range" min="1" max="20" value="5">
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="burstInput">Concurrent burst size (<span id="burstValue">25</span> goroutines)</label>
+            <input id="burstInput" type="range" min="5" max="50" value="25">
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="px-btn px-btn-accent" id="fireBurstBtn">Fire Concurrent Burst</button>
+            <button type="button" class="px-btn" id="applyPolicyBtn">Apply Policy</button>
+            <button type="button" class="px-btn" id="resetBucketBtn">Reset Bucket</button>
+          </div>
+
+          <div id="labFeedback" class="feedback-box" role="status" hidden></div>
+        </div>
+
+        <div class="px-panel px-panel-inset lab-visual">
+          <div class="gate-header">
+            <div>
+              <span class="pixel-label">PIXEL TOKEN GATE</span>
+              <p class="mono-meta" id="bucketStatusText">Bucket: -- / -- tokens</p>
+            </div>
+
+            <!-- Animated pixel crossing gate sprite: arm raises when open, drops when 429 trips -->
+            <svg class="gate-svg" id="gateSvg" data-state="open" viewBox="0 0 96 44" width="96" height="44" shape-rendering="crispEdges" role="img" aria-label="Pixel rate limit barrier gate">
+              <rect x="6" y="38" width="84" height="4" fill="var(--ink)"/>
+              <!-- Gate post -->
+              <rect x="12" y="16" width="12" height="22" fill="var(--ink)"/>
+              <rect x="14" y="18" width="8" height="18" fill="var(--chassis)"/>
+              <rect class="gate-light" x="16" y="10" width="4" height="6" fill="var(--teal-bright)"/>
+              <!-- Pivoting striped barrier arm -->
+              <g class="gate-arm">
+                <rect x="22" y="20" width="58" height="6" fill="var(--ink)"/>
+                <rect x="24" y="22" width="10" height="2" fill="var(--accent)"/>
+                <rect x="38" y="22" width="10" height="2" fill="var(--surface)"/>
+                <rect x="52" y="22" width="10" height="2" fill="var(--accent)"/>
+                <rect x="66" y="22" width="12" height="2" fill="var(--surface)"/>
+              </g>
+            </svg>
+          </div>
+
+          <div class="token-tray" id="tokenTray" aria-label="Remaining tokens in bucket"></div>
+
+          <div class="burst-results">
+            <div class="burst-summary-row">
+              <span class="pixel-label">LAST BURST RESPONSES</span>
+              <span class="mono-meta" id="burstSummary">No burst fired yet</span>
+            </div>
+            <div class="tile-grid" id="burstTileGrid" aria-live="polite">
+              <span class="empty-inline">Click "Fire Concurrent Burst" to inspect per-request 200 and 429 outcomes.</span>
+            </div>
+          </div>
+
+          <div class="headers-panel">
+            <span class="pixel-label">LIVE HTTP RATE-LIMIT HEADERS</span>
+            <pre class="mono-pre" id="rateHeadersPre">X-RateLimit-Limit: --
+X-RateLimit-Remaining: --
+X-RateLimit-Reset: --
+Retry-After: --</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="telemetry" class="section-block" aria-labelledby="telemetry-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="telemetry-heading">Live Telemetry and Redirect Latency</h2>
+          <p class="section-sub">Streamed directly over Server-Sent Events (/api/v1/stream) from Go runtime counters and async click workers.</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" class="px-btn px-btn-sm" id="clearChartBtn">Clear samples</button>
+        </div>
+      </div>
+
+      <div class="telemetry-grid">
+        <div class="px-panel chart-card">
+          <div class="chart-head">
+            <h3>Redirect and burst latency in microseconds, recent events</h3>
+            <div class="chart-legend" aria-label="Chart legend">
+              <span class="legend-item"><span class="swatch swatch-l1"></span>L1 Hit</span>
+              <span class="legend-item"><span class="swatch swatch-origin"></span>Origin</span>
+              <span class="legend-item"><span class="swatch swatch-blocked"></span>429 Blocked</span>
+            </div>
+          </div>
+          <canvas id="latencyCanvas" width="640" height="220" role="img" aria-label="Bar chart of recent redirect and burst request latencies in microseconds"></canvas>
+          <dl class="runtime-strip">
+            <div>
+              <dt>p50 / p95 / p99</dt>
+              <dd id="rtPercentiles">-- / -- / --</dd>
+            </div>
+            <div>
+              <dt>Singleflight Coalesced</dt>
+              <dd id="rtSingleflight">0</dd>
+            </div>
+            <div>
+              <dt>Goroutines</dt>
+              <dd id="rtGoroutines">--</dd>
+            </div>
+            <div>
+              <dt>Heap Alloc</dt>
+              <dd id="rtHeap">--</dd>
+            </div>
+            <div>
+              <dt>Queue Depth</dt>
+              <dd id="rtQueue">0</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="px-panel stream-card">
+          <div class="stream-head">
+            <div class="stream-title-group">
+              <!-- Stepped pixel radar dish idle prop -->
+              <svg class="radar-svg anim-radar" id="radarSvg" viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true">
+                <rect x="4" y="20" width="16" height="2" fill="var(--ink)"/>
+                <rect x="10" y="14" width="4" height="6" fill="var(--ink)"/>
+                <rect x="6" y="8" width="12" height="6" fill="var(--teal)"/>
+                <rect x="8" y="6" width="8" height="2" fill="var(--teal)"/>
+                <rect class="radar-ping" x="15" y="3" width="3" height="3" fill="var(--amber-fill)"/>
+              </svg>
+              <h3>Event Feed</h3>
+            </div>
+            <span class="mono-meta" id="sseSubsMeta">1 viewer</span>
+          </div>
+
+          <ul id="eventFeed" class="event-feed" aria-live="polite">
+            <li class="event-empty">Waiting for traffic. Create a link, click Ping +1, or run the Burst Lab.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section-block" aria-labelledby="arch-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="arch-heading">Under the Hood</h2>
+          <p class="section-sub">Request flow, cache-stampede protection, and quick API commands for inspecting the live binary.</p>
+        </div>
+      </div>
+
+      <div class="arch-grid">
+        <div class="px-panel arch-diagram-card">
+          <h3>Redirect and Write Request Path</h3>
+          <svg class="arch-svg" viewBox="0 0 560 220" width="560" height="220" shape-rendering="crispEdges" role="img" aria-label="Architecture diagram: Client goes to Rate Limiter, then Sharded L1 LRU and Singleflight, then L2 Redis or Storage, with an async buffered channel worker pool feeding SSE and Prometheus">
+            <!-- Client -->
+            <rect x="10" y="76" width="94" height="52" fill="var(--surface-inset)" stroke="var(--ink)" stroke-width="3"/>
+            <text x="57" y="98" text-anchor="middle" class="svg-title">CLIENT</text>
+            <text x="57" y="114" text-anchor="middle" class="svg-sub">GET /{code}</text>
+
+            <line x1="104" y1="102" x2="132" y2="102" stroke="var(--ink)" stroke-width="3"/>
+            <polygon points="132,96 142,102 132,108" fill="var(--ink)"/>
+
+            <!-- Rate Limiter -->
+            <rect x="142" y="64" width="116" height="76" fill="var(--surface)" stroke="var(--ink)" stroke-width="3"/>
+            <text x="200" y="88" text-anchor="middle" class="svg-title">RATE LIMITER</text>
+            <text x="200" y="106" text-anchor="middle" class="svg-sub">Token Bucket</text>
+            <text x="200" y="122" text-anchor="middle" class="svg-sub">Sliding Window</text>
+
+            <line x1="258" y1="102" x2="286" y2="102" stroke="var(--ink)" stroke-width="3"/>
+            <polygon points="286,96 296,102 286,108" fill="var(--ink)"/>
+
+            <!-- L1 + Singleflight -->
+            <rect x="296" y="20" width="122" height="76" fill="var(--surface)" stroke="var(--teal)" stroke-width="3"/>
+            <text x="357" y="44" text-anchor="middle" class="svg-title">L1 SHARDED LRU</text>
+            <text x="357" y="62" text-anchor="middle" class="svg-sub">16 Lock Shards</text>
+            <text x="357" y="78" text-anchor="middle" class="svg-sub">+ Singleflight</text>
+
+            <!-- L2 / Origin -->
+            <line x1="418" y1="58" x2="442" y2="58" stroke="var(--ink)" stroke-width="3"/>
+            <polygon points="442,52 452,58 442,64" fill="var(--ink)"/>
+            <rect x="452" y="20" width="98" height="76" fill="var(--surface-inset)" stroke="var(--ink)" stroke-width="3"/>
+            <text x="501" y="46" text-anchor="middle" class="svg-title">L2 + STORE</text>
+            <text x="501" y="64" text-anchor="middle" class="svg-sub">Redis RESP2</text>
+            <text x="501" y="80" text-anchor="middle" class="svg-sub">JSON / Postgres</text>
+
+            <!-- Async Worker Pool -->
+            <line x1="357" y1="96" x2="357" y2="128" stroke="var(--amber-fill)" stroke-width="3" stroke-dasharray="4 3"/>
+            <polygon points="351,128 357,138 363,128" fill="var(--amber-fill)"/>
+
+            <rect x="260" y="138" width="290" height="64" fill="var(--surface)" stroke="var(--ink)" stroke-width="3"/>
+            <text x="405" y="162" text-anchor="middle" class="svg-title">ASYNC ANALYTICS PIPELINE</text>
+            <text x="405" y="180" text-anchor="middle" class="svg-sub">Buffered chan (4096) -&gt; Worker Pool -&gt; SSE &amp; /metrics</text>
+          </svg>
+
+          <ul class="arch-notes">
+            <li><strong>Zero-coordination IDs:</strong> 64-bit Snowflake (41-bit timestamp, 10-bit node ID, 12-bit sequence) mixed via SplitMix64 bijection into compact Base62 codes.</li>
+            <li><strong>Stampede defense:</strong> concurrent misses for one cold short code coalesce in Singleflight so only one origin lookup executes.</li>
+            <li><strong>Non-blocking telemetry:</strong> redirect responses flush immediately while click events enqueue into a bounded Go channel drained on shutdown.</li>
+          </ul>
+        </div>
+
+        <div class="px-panel arch-api-card">
+          <h3>Inspect Endpoints Directly</h3>
+          <p class="section-sub">Every endpoint below is live on this server right now.</p>
+
+          <div class="endpoint-list">
+            <div class="endpoint-item">
+              <div class="endpoint-top">
+                <span class="http-verb verb-post">POST</span>
+                <code>/api/v1/links</code>
+                <button type="button" class="px-btn px-btn-xs copy-cmd" data-cmd="curl -X POST http://localhost:8080/api/v1/links -H &quot;Content-Type: application/json&quot; -d &quot;{\&quot;destination\&quot;:\&quot;https://go.dev\&quot;}&quot;">Copy curl</button>
+              </div>
+              <p>Create a Base62 or custom-alias short link with rate-limit headers.</p>
+            </div>
+
+            <div class="endpoint-item">
+              <div class="endpoint-top">
+                <span class="http-verb verb-get">GET</span>
+                <code>/{code}</code>
+                <button type="button" class="px-btn px-btn-xs copy-cmd" data-cmd="curl -i http://localhost:8080/go-doc">Copy curl</button>
+              </div>
+              <p>HTTP 302 redirect returning <code>X-BitHop-Cache</code> and <code>X-BitHop-Latency-Us</code>.</p>
+            </div>
+
+            <div class="endpoint-item">
+              <div class="endpoint-top">
+                <span class="http-verb verb-get">GET</span>
+                <a href="/metrics" target="_blank" rel="noopener noreferrer"><code>/metrics</code></a>
+              </div>
+              <p>Prometheus text exposition format for redirects, cache ratios, and Go runtime stats.</p>
+            </div>
+
+            <div class="endpoint-item">
+              <div class="endpoint-top">
+                <span class="http-verb verb-get">GET</span>
+                <a href="/healthz" target="_blank" rel="noopener noreferrer"><code>/healthz</code></a>
+              </div>
+              <p>JSON health probe with node ID, uptime, and optional Redis L2 status.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer" role="contentinfo">
+    <div class="footer-inner">
+      <div class="footer-left">
+        <!-- Idle floppy disk & pixel cactus shelf props -->
+        <svg class="footer-props" viewBox="0 0 64 26" width="64" height="26" shape-rendering="crispEdges" aria-hidden="true">
+          <!-- 3.5 inch Floppy disk -->
+          <rect x="2" y="2" width="22" height="22" fill="var(--ink)"/>
+          <rect x="4" y="4" width="18" height="18" fill="var(--chassis)"/>
+          <rect x="8" y="4" width="10" height="7" fill="var(--surface)"/>
+          <rect x="14" y="5" width="2" height="5" fill="var(--ink)"/>
+          <rect x="6" y="14" width="14" height="7" fill="var(--surface)"/>
+          <rect class="anim-floppy" x="19" y="18" width="2" height="2" fill="var(--amber-fill)"/>
+          <!-- Tiny pixel cactus -->
+          <g class="anim-sway">
+            <rect x="38" y="16" width="14" height="8" fill="var(--ink)"/>
+            <rect x="40" y="18" width="10" height="4" fill="var(--accent)"/>
+            <rect x="43" y="4" width="4" height="12" fill="var(--teal)"/>
+            <rect x="39" y="8" width="4" height="4" fill="var(--teal)"/>
+            <rect x="47" y="6" width="4" height="5" fill="var(--teal)"/>
+          </g>
+        </svg>
+        <div>
+          <span class="pixel-label">BITHOP</span>
+          <p class="footer-note">Zero-dependency Go binary with embedded pixel workbench. Postgres migration and Redis L2 ready.</p>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a href="/metrics" target="_blank" rel="noopener noreferrer">Prometheus /metrics</a>
+        <a href="/healthz" target="_blank" rel="noopener noreferrer">Health /healthz</a>
+        <a href="#shortener">Back to top</a>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="inspectDialog" class="px-dialog" aria-labelledby="dialogTitle">
+    <div class="dialog-head">
+      <h2 id="dialogTitle">Link Analytics</h2>
+      <button type="button" class="px-btn px-btn-sm" id="closeDialogBtn" aria-label="Close link analytics dialog">Close (Esc)</button>
+    </div>
+    <div class="dialog-body" id="dialogBody">
+      <p>Loading link details...</p>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
